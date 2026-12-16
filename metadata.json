@@ -1,0 +1,6 @@
+{
+  "name": "Component Gallery",
+  "description": "Save, organize, live-preview, search, and export reusable UI components across React, Three.js, WebGL, GSAP, Tailwind CSS, and Vue.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

@@ -1,0 +1,127 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Exact design tokens extracted from reactbits.dev */
+:root {
+  color-scheme: light;
+  --bg-body: #ffffff;
+  --bg-card: #f5f5f6;
+  --bg-elevated: #f1f1f3;
+  --bg-hover: #e9e9eb;
+  --border-primary: #d1d1d4;
+  --border-secondary: #dedee1;
+  --border-subtle: #e7e7e9;
+  --text-primary: #111113;
+  --text-secondary: #2f2f33;
+  --text-muted: #63636b;
+  --text-dimmed: #71717a;
+  --surface-ghost: rgba(0, 0, 0, 0.055);
+  --surface-ghost-hover: rgba(0, 0, 0, 0.11);
+  --inset-border: rgba(24, 24, 27, 0.12);
+  --preview-border: rgba(24, 24, 27, 0.07);
+  --inset-divider: rgba(24, 24, 27, 0.08);
+  --slider-thumb: #71717a;
+  --slider-fill: rgba(24, 24, 27, 0.09);
+  --switch-track: #d4d4d8;
+  --switch-track-checked: #52525b;
+  --switch-knob: #ffffff;
+  --switch-knob-checked: #ffffff;
+  --shell-panel: rgba(255, 255, 255, 0.86);
+  --shell-border: rgba(0, 0, 0, 0.075);
+}
+
+html.dark {
+  color-scheme: dark;
+  --bg-body: #0b0b0c;
+  --bg-card: #151517;
+  --bg-elevated: #1b1b1e;
+  --bg-hover: #252528;
+  --border-primary: #353538;
+  --border-secondary: #2b2b2f;
+  --border-subtle: #222225;
+  --text-primary: #fafafa;
+  --text-secondary: #f5f5f5;
+  --text-muted: #a4a4ab;
+  --text-dimmed: #a1a1aa;
+  --surface-ghost: rgba(255, 255, 255, 0.067);
+  --surface-ghost-hover: rgba(255, 255, 255, 0.11);
+  --inset-border: rgba(255, 255, 255, 0.055);
+  --preview-border: rgba(255, 255, 255, 0.051);
+  --inset-divider: rgba(255, 255, 255, 0.043);
+  --slider-thumb: rgba(255, 255, 255, 0.9);
+  --slider-fill: rgba(255, 255, 255, 0.06);
+  --switch-track: #38383d;
+  --switch-track-checked: #d4d4d8;
+  --switch-knob: #a1a1aa;
+  --switch-knob-checked: #27272a;
+  --shell-panel: rgba(11, 11, 12, 0.86);
+  --shell-border: rgba(255, 255, 255, 0.075);
+}
+
+@layer base {
+  html,
+  body {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+    overscroll-behavior-x: none;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--bg-body);
+    color: var(--text-primary);
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  code, pre, textarea.code-editor, .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom scrollbars matching ReactBits */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(113, 113, 122, 0.3);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(113, 113, 122, 0.5);
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.preview-checkerboard-dark {
+  background-color: #0b0b0c;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
