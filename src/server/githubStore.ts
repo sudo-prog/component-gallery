@@ -78,7 +78,15 @@ async function githubRequest(url: string, init?: RequestInit): Promise<Response>
   };
   if (token) headers.Authorization = `Bearer ${token}`;
   if (init?.headers) Object.assign(headers, init.headers);
-  return fetch(url, { ...init, headers });
+  const isGitHubApi = url.includes('https://api.github.com/');
+  const method = (init?.method ?? 'GET').toUpperCase();
+  const isGet = method === 'GET';
+  if (isGitHubApi && isGet) headers['Cache-Control'] = 'no-store';
+  return fetch(url, {
+    ...init,
+    headers,
+    ...(isGitHubApi && isGet ? { cache: 'no-store' as RequestCache } : {}),
+  });
 }
 
 let writeChain: Promise<unknown> = Promise.resolve();
@@ -104,46 +112,66 @@ export async function getGalleryStoreFromGitHub(): Promise<GalleryStore> {
   return JSON.parse(raw) as GalleryStore;
 }
 
+const MAX_WRITE_ATTEMPTS = 3;
+
+function isShaMismatch(status: number, message: string): boolean {
+  return status === 409 || status === 422 || message.toLowerCase().includes('sha mismatch');
+}
+
 export async function saveGalleryStoreToGitHub(store: GalleryStore): Promise<GalleryStore> {
-  // Serialise writes
-  writeChain = writeChain.then(async () => {
+  // Serialise writes. The chain itself is kept rejection-proof (see below)
+  // so one failed write never poisons later writes in this warm instance,
+  // while the promise returned to this caller still rejects on failure.
+  const task = writeChain.then(async () => {
     const owner = getOwner();
     const repo = getRepo();
     const branch = getBranch();
     const dataPath = getDataPath();
     const url = `https://api.github.com/repos/${owner}/${repo}/contents/${dataPath}?ref=${branch}`;
+    const putUrl = `https://api.github.com/repos/${owner}/${repo}/contents/${dataPath}`;
 
-    // GET current sha if exists
-    let sha: string | undefined;
-    const getRes = await githubRequest(url);
-    if (getRes.ok) {
-      const cur = (await getRes.json().catch(() => ({}))) as { sha?: string };
-      sha = cur.sha;
-    } else if (getRes.status !== 404) {
-      const body = (await getRes.json().catch(() => ({}))) as { message?: string };
-      throw new Error(`GitHub read for sha failed: ${body.message || getRes.statusText}`);
-    }
+    for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt++) {
+      // GET current sha if exists (no-store via githubRequest: never stale)
+      let sha: string | undefined;
+      const getRes = await githubRequest(url);
+      if (getRes.ok) {
+        const cur = (await getRes.json().catch(() => ({}))) as { sha?: string };
+        sha = cur.sha;
+      } else if (getRes.status !== 404) {
+        const body = (await getRes.json().catch(() => ({}))) as { message?: string };
+        throw new Error(`GitHub read for sha failed: ${body.message || getRes.statusText}`);
+      }
 
-    store.updatedAtMs = Date.now();
-    const jsonStr = JSON.stringify(store, null, 2);
-    const contentB64 = Buffer.from(jsonStr, 'utf8').toString('base64');
-    const putRes = await githubRequest(`https://api.github.com/repos/${owner}/${repo}/contents/${dataPath}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message: 'Update gallery data',
-        content: contentB64,
-        branch,
-        ...(sha ? { sha } : {}),
-      }),
-    });
-    if (!putRes.ok) {
+      store.updatedAtMs = Date.now();
+      const jsonStr = JSON.stringify(store, null, 2);
+      const contentB64 = Buffer.from(jsonStr, 'utf8').toString('base64');
+      const putRes = await githubRequest(putUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: 'Update gallery data',
+          content: contentB64,
+          branch,
+          ...(sha ? { sha } : {}),
+        }),
+      });
+      if (putRes.ok) return store;
       const body = (await putRes.json().catch(() => ({}))) as { message?: string };
-      throw new Error(`GitHub write failed: ${body.message || putRes.statusText}`);
+      const message = body.message || putRes.statusText;
+      // Retry only on SHA mismatch (stale/concurrent sha): re-GET and retry.
+      // No-store GETs above mean the retry usually succeeds immediately.
+      if (isShaMismatch(putRes.status, message) && attempt < MAX_WRITE_ATTEMPTS) continue;
+      throw new Error(`GitHub write failed: ${message}`);
     }
-    return store;
+    // Unreachable: the loop either returns or throws.
+    throw new Error('GitHub write failed: exhausted retries');
   });
-  return writeChain as Promise<GalleryStore>;
+  // Keep the internal chain permanently fulfilled; callers keep `task`.
+  writeChain = task.then(
+    () => undefined,
+    () => undefined,
+  );
+  return task;
 }
 
 export async function getGalleryStore(): Promise<GalleryStore> {
