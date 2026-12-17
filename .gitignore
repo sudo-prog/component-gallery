@@ -10,4 +10,10 @@ coverage/
 .aistudio/
 public/assets/aistudio/
 .vercel
-.gallery-data/
+# The runtime store and the fetched-source cache stay out of git, but the
+# reactbits Tailwind token file IS committed: src/index.css has an @source
+# directive pointing at it and Tailwind must be able to scan it at BUILD time
+# on Vercel. It is deterministic (no timestamps) and regenerable via
+# scripts/build-reactbits-catalog.mjs.
+.gallery-data/*
+!.gallery-data/reactbits-tokens.txt

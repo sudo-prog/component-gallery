@@ -6,7 +6,6 @@
     { "source": "/api/mcp", "destination": "/api/mcp" },
     { "source": "/api/gallery", "destination": "/api/gallery" },
     { "source": "/api/health", "destination": "/api/health" },
-    { "source": "/api/reactbits/source/:slug", "destination": "/api/reactbits/source/:slug" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }
