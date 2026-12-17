@@ -4,7 +4,7 @@ import {
   Plus,
   Moon,
   Sun,
-  Heart,
+  Star,
   Folder,
   Layers,
   Download,
@@ -21,7 +21,9 @@ import {
 import {
   fetchGalleryFromServer,
   generateComponentId,
+  hydrateComponentSource,
   loadLocalVault,
+  normalizeStarRating,
   pushGalleryToServer,
   saveLocalVault,
 } from './lib/vaultService';
@@ -33,7 +35,8 @@ import {
   FrameworkId,
   slugify,
 } from './types/component';
-import { STARTER_COLLECTIONS, STARTER_COMPONENTS } from './data/starterComponents';
+import { BUILT_IN_COMPONENTS_239 } from './data/catalog239';
+import { STARTER_COLLECTIONS } from './data/starterComponents';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ComponentCard } from './components/ComponentCard';
 import { ComponentWorkbench } from './components/ComponentWorkbench';
@@ -163,15 +166,40 @@ function VaultApp() {
   }, [components]);
 
   const filteredComponents = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    let q = searchQuery.trim().toLowerCase();
+    let starExact: number | null = null;
+    let starMin: number | null = null;
+
+    if (q) {
+      const plusMatch = q.match(/(?:>=?\s*([1-5])|([1-5])\s*\+)\s*(?:stars?|★)?/);
+      const exactMatch = !plusMatch ? q.match(/\b([0-5])\s*(?:stars?|★)\b/) : null;
+      if (plusMatch) {
+        starMin = Number(plusMatch[1] || plusMatch[2]);
+        q = q.replace(plusMatch[0], '').trim();
+      } else if (exactMatch) {
+        starExact = Number(exactMatch[1]);
+        q = q.replace(exactMatch[0], '').trim();
+      } else if (q === 'starred') {
+        starMin = 1;
+        q = '';
+      }
+    }
+
     const list = components.filter((c) => {
-      if (viewScope === 'favorites' && !c.isFavorite) return false;
-      if (viewScope !== 'all' && viewScope !== 'favorites' && c.collectionId !== viewScope) {
+      const rating = normalizeStarRating(c.starRating, c.isFavorite);
+      if (viewScope === 'favorites' && rating === 0) return false;
+      if (
+        viewScope !== 'all' &&
+        viewScope !== 'favorites' &&
+        c.collectionId !== viewScope
+      ) {
         return false;
       }
       if (frameworkFilter !== 'all' && c.framework !== frameworkFilter) return false;
       if (libraryFilter !== 'all' && !c.libraries.includes(libraryFilter)) return false;
       if (tagFilter && !c.tags.includes(tagFilter)) return false;
+      if (starExact !== null && rating !== starExact) return false;
+      if (starMin !== null && rating < starMin) return false;
 
       if (q) {
         const haystack = [
@@ -180,6 +208,7 @@ function VaultApp() {
           c.framework,
           ...c.libraries,
           ...c.tags,
+          rating > 0 ? `${rating} stars ${rating} starred` : '0 stars unrated',
           c.codeMarkup,
           c.codeScript,
         ]
@@ -193,7 +222,9 @@ function VaultApp() {
     return [...list].sort((a, b) => {
       if (sortMode === 'alpha') return a.title.localeCompare(b.title);
       if (sortMode === 'favorites') {
-        if (a.isFavorite !== b.isFavorite) return a.isFavorite ? -1 : 1;
+        const ra = normalizeStarRating(a.starRating, a.isFavorite);
+        const rb = normalizeStarRating(b.starRating, b.isFavorite);
+        if (ra !== rb) return rb - ra;
       }
       return b.updatedAtMs - a.updatedAtMs;
     });
@@ -202,7 +233,7 @@ function VaultApp() {
   const activeScopeTitle = useMemo(() => {
     if (activeComponent) return activeComponent.item.title;
     if (viewScope === 'all') return 'Components';
-    if (viewScope === 'favorites') return 'Favorites';
+    if (viewScope === 'favorites') return 'Starred';
     return collectionMap.get(viewScope)?.name ?? 'Category';
   }, [activeComponent, viewScope, collectionMap]);
 
@@ -238,10 +269,13 @@ function VaultApp() {
     await handleSaveComponent(newItem, true);
   };
 
-  const handleToggleFavorite = async (comp: ComponentItem) => {
-    const nextFav = !comp.isFavorite;
+  const handleRateComponent = async (comp: ComponentItem, nextRating: number) => {
     setComponents((prev) =>
-      prev.map((c) => (c.id === comp.id ? { ...c, isFavorite: nextFav, updatedAtMs: Date.now() } : c)),
+      prev.map((c) =>
+        c.id === comp.id
+          ? { ...c, starRating: nextRating, isFavorite: nextRating > 0, updatedAtMs: Date.now() }
+          : c
+      ),
     );
   };
 
@@ -305,8 +339,8 @@ function VaultApp() {
   };
 
   const handleSeedStarters = async () => {
-      setCollections(STARTER_COLLECTIONS);
-      setComponents(STARTER_COMPONENTS);
+    setCollections(STARTER_COLLECTIONS);
+    setComponents(BUILT_IN_COMPONENTS_239);
   };
 
   const sidebarContent = (
@@ -350,11 +384,11 @@ function VaultApp() {
             }`}
           >
             <span className="flex items-center gap-2.5">
-              <Heart className="w-4 h-4" />
-              <span>Favorites</span>
+              <Star className="w-4 h-4" />
+              <span>Starred</span>
             </span>
             <span className="text-xs font-mono tabular-nums opacity-70">
-              {components.filter((c) => c.isFavorite).length}
+              {components.filter((c) => normalizeStarRating(c.starRating, c.isFavorite) > 0).length}
             </span>
           </button>
 
@@ -727,7 +761,7 @@ function VaultApp() {
                       className="w-full appearance-none bg-transparent pr-4 text-[12.5px] font-medium tracking-[-0.01em] text-[var(--text-primary)] focus:outline-none cursor-pointer truncate"
                     >
                       <option value="all" className="bg-[var(--bg-card)]">All components</option>
-                      <option value="favorites" className="bg-[var(--bg-card)]">Favorites</option>
+                      <option value="favorites" className="bg-[var(--bg-card)]">Starred</option>
                       {collections.map((c) => (
                         <option key={c.id} value={c.id} className="bg-[var(--bg-card)]">
                           {c.name}
@@ -826,19 +860,29 @@ function VaultApp() {
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                  {filteredComponents.map((comp) => (
-                    <ComponentCard
-                      key={comp.id}
-                      component={comp}
-                      darkMode={darkMode}
-                      collectionName={
-                        comp.collectionId ? collectionMap.get(comp.collectionId)?.name : undefined
-                      }
-                      onSelect={(item) => setActiveComponent({ item, isNew: false })}
-                      onToggleFavorite={handleToggleFavorite}
-                      onTagClick={(tag) => setTagFilter((prev) => (prev === tag ? null : tag))}
-                    />
-                  ))}
+                    {filteredComponents.map((comp) => (
+                      <ComponentCard
+                        key={comp.id}
+                        component={comp}
+                        darkMode={darkMode}
+                        collectionName={
+                          comp.collectionId ? collectionMap.get(comp.collectionId)?.name : undefined
+                        }
+                        onSelect={async (item) => {
+                          if (!item.codeMarkup.trim().length && item.framework === 'react') {
+                            const hydrated = await hydrateComponentSource(item);
+                            setComponents((prev) =>
+                              prev.map((c) => (c.id === hydrated.id ? hydrated : c)),
+                            );
+                            setActiveComponent({ item: hydrated, isNew: false });
+                          } else {
+                            setActiveComponent({ item, isNew: false });
+                          }
+                        }}
+                        onRate={handleRateComponent}
+                        onTagClick={(tag) => setTagFilter((prev) => (prev === tag ? null : tag))}
+                      />
+                    ))}
                 </div>
               )}
             </div>

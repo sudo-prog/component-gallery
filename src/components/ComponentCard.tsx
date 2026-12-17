@@ -1,29 +1,52 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Heart, Copy, Check, Download } from 'lucide-react';
+import { Copy, Check, Download } from 'lucide-react';
 import { ComponentItem, getFrameworkMeta } from '../types/component';
 import { buildSingleFileCode, downloadComponentFile } from '../lib/exportUtils';
+import { hydrateComponentSource, normalizeStarRating } from '../lib/vaultService';
 import { SandboxPreview } from './SandboxPreview';
+import { StarRatingControl } from './StarRatingControl';
 
 interface ComponentCardProps {
   component: ComponentItem;
   collectionName?: string;
   darkMode: boolean;
   onSelect: (comp: ComponentItem) => void;
-  onToggleFavorite: (comp: ComponentItem) => void;
+  onRate: (comp: ComponentItem, nextRating: number) => void;
   onTagClick: (tag: string) => void;
 }
+
+const DOUBLE_TAP_WINDOW_MS = 290;
 
 export const ComponentCard: React.FC<ComponentCardProps> = ({
   component,
   collectionName,
   darkMode,
   onSelect,
-  onToggleFavorite,
+  onRate,
 }) => {
   const [copied, setCopied] = useState(false);
   const [inView, setInView] = useState(false);
+  const [hydratedSource, setHydratedSource] = useState<{ codeMarkup: string; dependencies: string } | null>(
+    null,
+  );
+
+  const lastTapMsRef = useRef(0);
   const cardRef = useRef<HTMLElement | null>(null);
+  const expandedRef = useRef(false);
+  const resolvedRef = useRef<ComponentItem>(component);
+
   const fwMeta = getFrameworkMeta(component.framework);
+
+  const resolvedComponent: ComponentItem =
+    component.codeMarkup.trim().length > 0 || !hydratedSource
+      ? component
+      : {
+          ...component,
+          codeMarkup: hydratedSource.codeMarkup,
+          dependencies: hydratedSource.dependencies || component.dependencies,
+        };
+
+  resolvedRef.current = resolvedComponent;
 
   useEffect(() => {
     const el = cardRef.current;
@@ -40,9 +63,44 @@ export const ComponentCard: React.FC<ComponentCardProps> = ({
     return () => observer.disconnect();
   }, []);
 
+  useEffect(() => {
+    if (resolvedComponent.codeMarkup.trim().length > 0 || !fwMeta.livePreviewSupported) {
+      return;
+    }
+    let cancelled = false;
+    hydrateComponentSource(component).then((next) => {
+      if (!cancelled && next.codeMarkup.trim().length > 0) {
+        setHydratedSource({ codeMarkup: next.codeMarkup, dependencies: next.dependencies });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [component.id, component.slug, resolvedComponent.codeMarkup, fwMeta.livePreviewSupported]);
+
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (!e.data || e.data.type !== 'GALLERY_IFRAME_TAP' || e.data.id !== component.id) return;
+      const now = Date.now();
+      const isDouble = now - lastTapMsRef.current <= DOUBLE_TAP_WINDOW_MS;
+      if (isDouble) {
+        lastTapMsRef.current = 0;
+        onSelect(resolvedRef.current);
+        return;
+      }
+      lastTapMsRef.current = now;
+      if (!expandedRef.current) {
+        expandedRef.current = true;
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [component.id, onSelect]);
+
   const handleCopy = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    const { content } = buildSingleFileCode(component);
+    const full = await hydrateComponentSource(resolvedComponent);
+    const { content } = buildSingleFileCode(full);
     try {
       await navigator.clipboard.writeText(content);
       setCopied(true);
@@ -52,9 +110,10 @@ export const ComponentCard: React.FC<ComponentCardProps> = ({
     }
   };
 
-  const handleExportFile = (e: React.MouseEvent) => {
+  const handleExportFile = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    downloadComponentFile(component);
+    const full = await hydrateComponentSource(resolvedComponent);
+    downloadComponentFile(full);
   };
 
   const subtitle = collectionName
@@ -67,6 +126,8 @@ export const ComponentCard: React.FC<ComponentCardProps> = ({
       : 'dark'
     : 'light';
 
+  const starRating = normalizeStarRating(component.starRating, component.isFavorite);
+
   return (
     <article
       ref={cardRef}
@@ -75,10 +136,10 @@ export const ComponentCard: React.FC<ComponentCardProps> = ({
     >
       {/* Inner Live Preview Well matching ReactBits (.browse-card-well: 190px height, 16px radius) */}
       <div className="relative h-[190px] w-full rounded-[16px] bg-[var(--bg-body)] border border-[var(--preview-border)] overflow-hidden">
-        {inView && fwMeta.livePreviewSupported ? (
-          <div className="w-full h-full pointer-events-none">
+        {inView && fwMeta.livePreviewSupported && resolvedComponent.codeMarkup.trim().length > 0 ? (
+          <div className="w-full h-full pointer-events-auto">
             <SandboxPreview
-              component={component}
+              component={resolvedComponent}
               backdrop={cardBackdrop}
               compact
             />
@@ -94,24 +155,17 @@ export const ComponentCard: React.FC<ComponentCardProps> = ({
           {component.framework}
         </span>
 
-        {/* Top-right Favorite Heart Button */}
-        <button
-          type="button"
-          aria-label={component.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleFavorite(component);
-          }}
-          className="absolute top-2.5 right-2.5 z-10 w-8 h-8 rounded-[9px] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] flex items-center justify-center transition-colors border border-black/10 dark:border-0"
+        {/* Top-right 5-Star Tap / Hold-and-Drag Rating Widget */}
+        <div
+          className="absolute top-2.5 right-2.5 z-20"
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
         >
-          <Heart
-            className={`w-3.5 h-3.5 transition-colors ${
-              component.isFavorite
-                ? 'fill-[var(--text-primary)] text-[var(--text-primary)]'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-            }`}
+          <StarRatingControl
+            value={starRating}
+            onChange={(nextRating) => onRate(resolvedComponent, nextRating)}
           />
-        </button>
+        </div>
       </div>
 
       {/* Exact ReactBits Card Caption (px-2.5 pt-3 pb-2, 14.5px title, 12px dim subtitle) */}

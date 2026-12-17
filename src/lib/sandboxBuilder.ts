@@ -352,7 +352,7 @@ function compileToCommonJs(source: string, isJsx: boolean): { code: string; erro
 export function buildSandboxHtml(
   component: Pick<
     ComponentItem,
-    'framework' | 'libraries' | 'codeMarkup' | 'codeCss' | 'codeScript' | 'customProps'
+    'framework' | 'libraries' | 'codeMarkup' | 'codeCss' | 'codeScript' | 'customProps' | 'demoHints' | 'title' | 'slug'
   >,
   backdrop: PreviewBackdrop,
   initialPropsOverride?: Record<string, unknown>,
@@ -361,6 +361,7 @@ export function buildSandboxHtml(
   ensureSandboxRuntime();
   const { htmlClass, themeAttr, bodyCss } = getBackdropStyles(backdrop);
   const initialProps = initialPropsOverride ?? buildPropsRecord(component.customProps);
+  const demoHints = component.demoHints || [];
   const useTailwind = component.libraries.includes('tailwind');
   const parentStyles = getParentStylesheetsHtml();
 
@@ -462,20 +463,161 @@ export function buildSandboxHtml(
             throw new Error('Export a default React component (export default function ...) to preview.');
           }
 
+          var DEMO_HINTS = ${JSON.stringify(demoHints)};
+          var COMP_TITLE = ${JSON.stringify(component.title || 'React Bits')};
+          var COMP_SLUG = ${JSON.stringify(component.slug || '')};
+          var USES_LIGHT_MODE = /\blightMode\b/.test(combinedSource);
+          var USES_THEME_PROP = /\btheme\b\s*[=?:]/.test(combinedSource);
+          var liveTheme = 'dark';
+          var DEMO_SVGS = [
+            makeSvgPoster('Aurora Flow', '#4f46e5', '#0ea5e9'),
+            makeSvgPoster('Velvet Depth', '#9333ea', '#ec4899'),
+            makeSvgPoster('Signal Grid', '#0f766e', '#22d3ee'),
+            makeSvgPoster('Solar Flare', '#ea580c', '#facc15'),
+          ];
+
+          function makeSvgPoster(title, bg1, bg2) {
+            var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 420">' +
+              '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
+              '<stop offset="0%" stop-color="' + bg1 + '"/><stop offset="100%" stop-color="' + bg2 + '"/>' +
+              '</linearGradient></defs>' +
+              '<rect width="600" height="420" rx="28" fill="url(#g)"/>' +
+              '<circle cx="460" cy="120" r="90" fill="rgba(255,255,255,0.12)"/>' +
+              '<circle cx="150" cy="310" r="110" fill="rgba(255,255,255,0.08)"/>' +
+              '<text x="48" y="362" fill="rgba(255,255,255,0.88)" font-family="system-ui,sans-serif" font-size="28" font-weight="600">' + title + '</text>' +
+              '</svg>';
+            return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+          }
+
+          function buildDemoExtras(props, currentTheme) {
+            var isLight = currentTheme === 'light';
+            var out = {};
+            if (USES_LIGHT_MODE && props.lightMode === undefined) {
+              out.lightMode = isLight;
+            }
+            if (USES_THEME_PROP && props.theme === undefined) {
+              out.theme = currentTheme;
+            }
+            if (DEMO_HINTS.indexOf('triggerView') !== -1) {
+              if (props.trigger === undefined) out.trigger = 'load';
+              if (props.rootMargin === undefined) out.rootMargin = '0px';
+            }
+            if (DEMO_HINTS.indexOf('texts') !== -1 && !props.texts) {
+              out.texts = ['Motion', 'Shaders', 'Micro', 'Studio'];
+            }
+            if (DEMO_HINTS.indexOf('text') !== -1 && !props.text) {
+              out.text = COMP_TITLE || 'React Bits';
+            }
+            if (DEMO_HINTS.indexOf('expandTitle') !== -1 && !props.title) {
+              out.title = 'Scroll to Expand';
+            }
+            if (DEMO_HINTS.indexOf('to') !== -1 && props.to === undefined) {
+              out.to = 128;
+            }
+            if (DEMO_HINTS.indexOf('images') !== -1 && (!props.images || !props.images.length)) {
+              out.images = DEMO_SVGS;
+            }
+            if (DEMO_HINTS.indexOf('imageSrc') !== -1 && !props.imageSrc) {
+              out.imageSrc = DEMO_SVGS[0];
+            }
+            if (DEMO_HINTS.indexOf('avatarUrl') !== -1 && !props.avatarUrl) {
+              out.avatarUrl = DEMO_SVGS[0];
+            }
+            if (DEMO_HINTS.indexOf('holoImages') !== -1) {
+              if (!props.image) out.image = DEMO_SVGS[0];
+              if (!props.backImage) out.backImage = DEMO_SVGS[1];
+            }
+            if (DEMO_HINTS.indexOf('src') !== -1 && !props.src) {
+              out.src = DEMO_SVGS[0];
+            }
+            if (DEMO_HINTS.indexOf('logos') !== -1 && (!props.logos || !props.logos.length)) {
+              out.logos = [
+                { node: React.createElement('span', { className: 'font-semibold tracking-tight px-3' }, 'React') },
+                { node: React.createElement('span', { className: 'font-semibold tracking-tight px-3' }, 'Motion') },
+                { node: React.createElement('span', { className: 'font-semibold tracking-tight px-3' }, 'GSAP') },
+                { node: React.createElement('span', { className: 'font-semibold tracking-tight px-3' }, 'Three') },
+                { node: React.createElement('span', { className: 'font-semibold tracking-tight px-3' }, 'GLSL') },
+              ];
+            }
+            if (DEMO_HINTS.indexOf('items') !== -1 && (!props.items || !props.items.length)) {
+              out.items = [
+                { id: '1', label: 'Motion', title: 'Motion', value: 'motion', img: DEMO_SVGS[0], height: 220 },
+                { id: '2', label: 'Shaders', title: 'Shaders', value: 'shaders', img: DEMO_SVGS[1], height: 260 },
+                { id: '3', label: 'Controls', title: 'Controls', value: 'controls', img: DEMO_SVGS[2], height: 200 },
+              ];
+            }
+            if (DEMO_HINTS.indexOf('staggeredMenu') !== -1) {
+              if (!props.logoUrl) out.logoUrl = DEMO_SVGS[0];
+              if (!props.items || !props.items.length) {
+                out.items = [
+                  { label: 'Home', ariaLabel: 'Home', link: '#home' },
+                  { label: 'Work', ariaLabel: 'Work', link: '#work' },
+                  { label: 'Studio', ariaLabel: 'Studio', link: '#studio' },
+                  { label: 'Contact', ariaLabel: 'Contact', link: '#contact' },
+                ];
+              }
+            }
+            if (DEMO_HINTS.indexOf('modelViewer') !== -1) {
+              if (!props.url) out.url = 'https://model.local/demo.glb';
+              if (!props.intro) out.intro = 'none';
+            }
+            if (DEMO_HINTS.indexOf('splitContent') !== -1) {
+              if (!props.firstContent) {
+                out.firstContent = React.createElement('img', {
+                  src: DEMO_SVGS[0],
+                  alt: 'Primary layer',
+                  className: 'w-full h-full object-cover'
+                });
+              }
+              if (!props.secondContent) {
+                out.secondContent = React.createElement('img', {
+                  src: DEMO_SVGS[1],
+                  alt: 'Revealed layer',
+                  className: 'w-full h-full object-cover'
+                });
+              }
+            }
+            if (DEMO_HINTS.indexOf('renderItem') !== -1 && !props.renderItem) {
+              out.renderItem = function (item, idx) {
+                return React.createElement('div', {
+                  key: idx,
+                  className: 'px-4 py-2.5 rounded-xl border border-current/15 text-xs font-medium'
+                }, (item && (item.label || item.title)) || ('Item ' + (idx + 1)));
+              };
+            }
+            if (DEMO_HINTS.indexOf('childrenText') !== -1 && !props.children) {
+              out.children = COMP_SLUG === 'scrambledtext' || COMP_SLUG === 'scrollreveal'
+                ? 'Smooth motion and crisp typography in every frame.'
+                : (COMP_TITLE || 'React Bits');
+            }
+            return out;
+          }
+
           function LiveHost() {
             var state = React.useState(function () { return window.__GALLERY_PROPS__ || {}; });
             var liveProps = state[0];
             var setLiveProps = state[1];
+            var themeState = React.useState(function () { return window.__GALLERY_THEME__ || '${themeAttr}'; });
+            var liveTheme = themeState[0];
+            var setLiveTheme = themeState[1];
 
             React.useEffect(function () {
               function onProps(ev) {
                 setLiveProps(Object.assign({}, ev.detail || {}));
               }
+              function onTheme(ev) {
+                setLiveTheme(ev.detail === 'light' ? 'light' : 'dark');
+              }
               window.addEventListener('gallery:props', onProps);
-              return function () { window.removeEventListener('gallery:props', onProps); };
+              window.addEventListener('gallery:theme', onTheme);
+              return function () {
+                window.removeEventListener('gallery:props', onProps);
+                window.removeEventListener('gallery:theme', onTheme);
+              };
             }, []);
 
-            return React.createElement(Comp, liveProps);
+            var merged = Object.assign({}, buildDemoExtras(liveProps, liveTheme), liveProps);
+            return React.createElement(Comp, merged);
           }
 
           var root = ReactDOMClient.createRoot(document.getElementById('root'));

@@ -17,7 +17,7 @@ import { ComponentItem, PreviewBackdrop } from '../types/component';
 interface SandboxPreviewProps {
   component: Pick<
     ComponentItem,
-    'id' | 'title' | 'framework' | 'libraries' | 'codeMarkup' | 'codeCss' | 'codeScript' | 'customProps'
+    'id' | 'title' | 'slug' | 'framework' | 'libraries' | 'codeMarkup' | 'codeCss' | 'codeScript' | 'customProps' | 'demoHints'
   >;
   backdrop: PreviewBackdrop;
   onBackdropChange?: (bg: PreviewBackdrop) => void;

@@ -50,8 +50,10 @@ export interface ComponentItem {
   dependencies: string;
   sourceUrl?: string;
   customProps?: CustomPropControl[];
+  demoHints?: string[];
   previewBg: PreviewBackdrop;
   isFavorite: boolean;
+  starRating?: number;
   createdAtMs: number;
   updatedAtMs: number;
   isStarter?: boolean;
