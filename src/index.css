@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source "../.gallery-data/reactbits-tokens.txt";
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
