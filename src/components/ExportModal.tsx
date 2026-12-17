@@ -8,6 +8,7 @@ import {
   parseDependencies,
   saveToLocalProjectFolder,
 } from '../lib/exportUtils';
+import { hydrateComponentSource } from '../lib/vaultService';
 
 interface ExportModalProps {
   components: ComponentItem[];
@@ -44,13 +45,25 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     setTimeout(() => setCopiedCmd(false), 1600);
   };
 
+  const hydrateAll = async (): Promise<ComponentItem[]> => {
+    const out: ComponentItem[] = [];
+    for (let i = 0; i < components.length; i += 20) {
+      const batch = await Promise.all(
+        components.slice(i, i + 20).map((c) => hydrateComponentSource(c)),
+      );
+      out.push(...batch);
+    }
+    return out;
+  };
+
   const handleZipExport = async () => {
     setExporting(true);
     setStatusMsg(null);
     try {
+      const hydrated = await hydrateAll();
       const slug = bundleTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'component-gallery';
-      await exportComponentsZip(components, slug);
-      setStatusMsg(`Downloaded ${slug}.zip (${components.length} component${components.length === 1 ? '' : 's'}).`);
+      await exportComponentsZip(hydrated, slug);
+      setStatusMsg(`Downloaded ${slug}.zip (${hydrated.length} component${hydrated.length === 1 ? '' : 's'}).`);
     } finally {
       setExporting(false);
     }
@@ -60,14 +73,16 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     setExporting(true);
     setStatusMsg(null);
     try {
-      const res = await saveToLocalProjectFolder(components);
+      const hydrated = await hydrateAll();
+      const res = await saveToLocalProjectFolder(hydrated);
       if (res.status === 'saved') {
         setStatusMsg(`Wrote ${res.count} component folder${res.count === 1 ? '' : 's'} directly into "${res.folderName}".`);
       } else if (res.status === 'unsupported' || res.status === 'blocked') {
         setStatusMsg(
           'Direct folder picker is unavailable in this browser frame. Downloading a ready-to-unzip .zip bundle instead.',
         );
-        await handleZipExport();
+        const slug = bundleTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'component-gallery';
+        await exportComponentsZip(hydrated, slug);
       }
     } finally {
       setExporting(false);

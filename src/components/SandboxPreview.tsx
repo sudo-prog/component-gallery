@@ -17,12 +17,13 @@ import { ComponentItem, PreviewBackdrop } from '../types/component';
 interface SandboxPreviewProps {
   component: Pick<
     ComponentItem,
-    'id' | 'title' | 'slug' | 'framework' | 'libraries' | 'codeMarkup' | 'codeCss' | 'codeScript' | 'customProps' | 'demoHints'
+    'id' | 'title' | 'slug' | 'isStarter' | 'framework' | 'libraries' | 'codeMarkup' | 'codeCss' | 'codeScript' | 'customProps' | 'demoHints' | 'collectionId'
   >;
   backdrop: PreviewBackdrop;
   onBackdropChange?: (bg: PreviewBackdrop) => void;
   minHeightClass?: string;
   compact?: boolean;
+  embedded?: boolean;
 }
 
 type ViewportSize = 'desktop' | 'tablet' | 'mobile';
@@ -33,6 +34,7 @@ export const SandboxPreview: React.FC<SandboxPreviewProps> = ({
   onBackdropChange,
   minHeightClass = 'h-[380px] sm:h-[460px]',
   compact = false,
+  embedded = false,
 }) => {
   const [viewport, setViewport] = useState<ViewportSize>('desktop');
   const [reloadKey, setReloadKey] = useState(0);
@@ -40,6 +42,8 @@ export const SandboxPreview: React.FC<SandboxPreviewProps> = ({
   const [expanded, setExpanded] = useState(false);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const compactRef = useRef(compact);
+  compactRef.current = compact;
 
   const requiresStaticHtmlRebuild =
     component.framework === 'html' && !(component.codeScript || '').includes('gallery:props');
@@ -52,8 +56,13 @@ export const SandboxPreview: React.FC<SandboxPreviewProps> = ({
     [requiresStaticHtmlRebuild, component.customProps],
   );
 
+  // Embedded gallery cards should not rebuild srcDoc on theme or compact toggle:
+  // both are pushed smoothly via postMessage so cards never flicker or reset state.
+  const initialThemeRef = useRef<PreviewBackdrop>(backdrop);
+  const effectiveBackdrop = embedded ? initialThemeRef.current : backdrop;
+
   const compiledHtml = useMemo(
-    () => buildSandboxHtml(component, backdrop, buildPropsRecord(component.customProps), compact),
+    () => buildSandboxHtml(component, effectiveBackdrop, buildPropsRecord(component.customProps), compactRef.current),
     [
       component.id,
       component.framework,
@@ -61,8 +70,7 @@ export const SandboxPreview: React.FC<SandboxPreviewProps> = ({
       component.codeMarkup,
       component.codeCss,
       component.codeScript,
-      backdrop,
-      compact,
+      effectiveBackdrop,
       staticPropsKey,
     ],
   );
@@ -72,7 +80,7 @@ export const SandboxPreview: React.FC<SandboxPreviewProps> = ({
 
   useEffect(() => {
     setSandboxError(null);
-    if (isFirstRenderRef.current) {
+    if (isFirstRenderRef.current || embedded) {
       isFirstRenderRef.current = false;
       setDebouncedHtml(compiledHtml);
       return;
@@ -81,7 +89,7 @@ export const SandboxPreview: React.FC<SandboxPreviewProps> = ({
       setDebouncedHtml(compiledHtml);
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [compiledHtml]);
+  }, [compiledHtml, embedded]);
 
   useEffect(() => {
     const theme = backdrop === 'light' ? 'light' : 'dark';
@@ -90,6 +98,13 @@ export const SandboxPreview: React.FC<SandboxPreviewProps> = ({
       '*',
     );
   }, [backdrop]);
+
+  useEffect(() => {
+    iframeRef.current?.contentWindow?.postMessage(
+      { type: 'GALLERY_COMPACT_UPDATE', compact },
+      '*',
+    );
+  }, [compact]);
 
   useEffect(() => {
     const props = buildPropsRecord(component.customProps);
@@ -119,7 +134,12 @@ export const SandboxPreview: React.FC<SandboxPreviewProps> = ({
         ? 'preview-checkerboard-dark'
         : 'bg-[#0b0b0c]';
 
-  if (compact) {
+  const frameSurfaceStyle: React.CSSProperties = {
+    backgroundColor: backdrop === 'light' ? '#ffffff' : '#0b0b0c',
+    colorScheme: backdrop === 'light' ? 'light' : 'dark',
+  };
+
+  if (compact || embedded) {
     return (
       <div className={`relative w-full h-full overflow-hidden ${backdropContainerClass}`}>
         <iframe
@@ -127,6 +147,14 @@ export const SandboxPreview: React.FC<SandboxPreviewProps> = ({
           title={`Preview of ${component.title}`}
           sandbox="allow-scripts allow-same-origin"
           srcDoc={debouncedHtml}
+          onLoad={() => {
+            const props = buildPropsRecord(component.customProps);
+            const theme = backdrop === 'light' ? 'light' : 'dark';
+            iframeRef.current?.contentWindow?.postMessage({ type: 'GALLERY_THEME_UPDATE', theme }, '*');
+            iframeRef.current?.contentWindow?.postMessage({ type: 'GALLERY_COMPACT_UPDATE', compact }, '*');
+            iframeRef.current?.contentWindow?.postMessage({ type: 'GALLERY_PROPS_UPDATE', props }, '*');
+          }}
+          style={frameSurfaceStyle}
           className="w-full h-full border-0 block"
         />
       </div>

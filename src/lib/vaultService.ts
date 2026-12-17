@@ -145,6 +145,51 @@ export async function hydrateComponentSource(component: ComponentItem): Promise<
   };
 }
 
+export async function hydrateComponentBatch(
+  items: ComponentItem[],
+): Promise<Map<string, { codeMarkup: string; dependencies: string }>> {
+  const result = new Map<string, { codeMarkup: string; dependencies: string }>();
+  const missingSlugs: string[] = [];
+
+  for (const item of items) {
+    if (item.framework !== 'react' || item.codeMarkup.trim().length > 0) continue;
+    const cached = SOURCE_MEMORY_CACHE.get(item.slug);
+    if (cached) {
+      result.set(item.slug, cached);
+    } else if (!missingSlugs.includes(item.slug)) {
+      missingSlugs.push(item.slug);
+    }
+  }
+
+  if (missingSlugs.length === 0) return result;
+
+  try {
+    const res = await fetch('/api/reactbits/sources', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slugs: missingSlugs }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        sources?: Record<string, { codeMarkup?: string; dependencies?: string }>;
+      };
+      if (data.sources) {
+        for (const [slug, val] of Object.entries(data.sources)) {
+          if (val?.codeMarkup) {
+            const entry = { codeMarkup: val.codeMarkup, dependencies: val.dependencies || '' };
+            SOURCE_MEMORY_CACHE.set(slug, entry);
+            result.set(slug, entry);
+          }
+        }
+      }
+    }
+  } catch {
+    // Fallback to per-component hydration if batch fails
+  }
+
+  return result;
+}
+
 export function loadLocalVault(): LocalVaultState {
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
@@ -203,20 +248,8 @@ export function loadLocalVault(): LocalVaultState {
   }
   return {
     collections: STARTER_COLLECTIONS,
-    components: BUILT_IN_COMPONENTS_239,
+    components: mergeWithBuiltInCatalog([]),
   };
-}
-
-function isBuiltInOverrideNeeded(
-  item: ComponentItem,
-  builtIn: ComponentItem,
-): boolean {
-  const starRating = normalizeStarRating(item.starRating, item.isFavorite);
-  return (
-    starRating !== (builtIn.starRating ?? 0) ||
-    item.previewBg !== builtIn.previewBg ||
-    item.collectionId !== builtIn.collectionId
-  );
 }
 
 function toCompactVault(state: LocalVaultState): {
@@ -239,8 +272,12 @@ function toCompactVault(state: LocalVaultState): {
       continue;
     }
 
-    if (isBuiltInOverrideNeeded(item, builtIn)) {
-      const starRating = normalizeStarRating(item.starRating, item.isFavorite);
+    const starRating = normalizeStarRating(item.starRating, item.isFavorite);
+    if (
+      starRating !== (builtIn.starRating ?? 0) ||
+      item.previewBg !== builtIn.previewBg ||
+      item.collectionId !== builtIn.collectionId
+    ) {
       overrides[item.id] = {
         starRating,
         isFavorite: starRating > 0,

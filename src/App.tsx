@@ -16,11 +16,14 @@ import {
   LayoutGrid,
   ListFilter,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Cpu,
 } from 'lucide-react';
 import {
   fetchGalleryFromServer,
   generateComponentId,
+  hydrateComponentBatch,
   hydrateComponentSource,
   loadLocalVault,
   normalizeStarRating,
@@ -45,8 +48,67 @@ import { CollectionModal } from './components/CollectionModal';
 import { QuickImportModal } from './components/QuickImportModal';
 import { McpConnectModal } from './components/McpConnectModal';
 
-type ViewScope = 'all' | 'favorites' | string;
-type SortMode = 'recent' | 'alpha' | 'favorites';
+type ViewScope = 'all' | 'favorites' | `stars:${number}` | string;
+type SortMode =
+  | 'recent'
+  | 'alpha'
+  | 'favorites'
+  | 'stars:5'
+  | 'stars:4'
+  | 'stars:3'
+  | 'stars:2'
+  | 'stars:1';
+
+const MAX_HEAVY_PER_PAGE = 10;
+const MAX_TOTAL_PER_PAGE = 18;
+
+function isHeavyGpuComponent(comp: ComponentItem): boolean {
+  if (
+    comp.framework === 'webgl' ||
+    comp.framework === 'threejs' ||
+    comp.collectionId === 'col-threejs-webgl'
+  ) {
+    return true;
+  }
+  if (comp.libraries.some((lib) => lib === 'three' || lib === 'ogl' || lib === 'glsl')) {
+    return true;
+  }
+  const deps = (comp.dependencies || '').toLowerCase();
+  if (
+    deps.includes('three') ||
+    deps.includes('ogl') ||
+    deps.includes('vgpu') ||
+    deps.includes('@react-three')
+  ) {
+    return true;
+  }
+  return comp.tags.some((t) => {
+    const lt = t.toLowerCase();
+    return lt.includes('webgl') || lt.includes('shader') || lt.includes('three') || lt.includes('glsl');
+  });
+}
+
+function paginateWithGpuCap(items: ComponentItem[]): ComponentItem[][] {
+  if (items.length === 0) return [];
+  const pages: ComponentItem[][] = [];
+  let current: ComponentItem[] = [];
+  let heavyCount = 0;
+
+  for (const item of items) {
+    const heavy = isHeavyGpuComponent(item);
+    const wouldExceedHeavy = heavy && heavyCount >= MAX_HEAVY_PER_PAGE;
+    const wouldExceedTotal = current.length >= MAX_TOTAL_PER_PAGE;
+    if (current.length > 0 && (wouldExceedHeavy || wouldExceedTotal)) {
+      pages.push(current);
+      current = [];
+      heavyCount = 0;
+    }
+    current.push(item);
+    if (heavy) heavyCount++;
+  }
+  if (current.length > 0) pages.push(current);
+  return pages;
+}
 
 function VaultApp() {
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -60,8 +122,6 @@ function VaultApp() {
     return true;
   });
 
-  const [seedingCloud, setSeedingCloud] = useState(false);
-
   const [collections, setCollections] = useState<ComponentCollection[]>(() => loadLocalVault().collections);
   const [components, setComponents] = useState<ComponentItem[]>(() => loadLocalVault().components);
 
@@ -71,6 +131,7 @@ function VaultApp() {
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortMode, setSortMode] = useState<SortMode>('recent');
+  const [currentPage, setCurrentPage] = useState(1);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   const [activeComponent, setActiveComponent] = useState<{ item: ComponentItem; isNew: boolean } | null>(null);
@@ -99,19 +160,12 @@ function VaultApp() {
   }, [darkMode]);
 
   useEffect(() => {
-    fetch('/api/mcp/info').catch(() => {
-      // Ignore offline status
-    });
-  }, []);
-
-
-  useEffect(() => {
-      saveLocalVault({ collections, components });
-      if (suppressServerPushRef.current) {
-        suppressServerPushRef.current = false;
-      } else {
-        pushGalleryToServer({ collections, components });
-      }
+    saveLocalVault({ collections, components });
+    if (suppressServerPushRef.current) {
+      suppressServerPushRef.current = false;
+    } else {
+      pushGalleryToServer({ collections, components });
+    }
   }, [collections, components]);
 
   useEffect(() => {
@@ -165,10 +219,23 @@ function VaultApp() {
       .slice(0, 18);
   }, [components]);
 
+  const starCounts = useMemo(() => {
+    const counts: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    for (const c of components) {
+      const r = normalizeStarRating(c.starRating, c.isFavorite);
+      if (r >= 1 && r <= 5) counts[r]++;
+    }
+    return counts;
+  }, [components]);
+
   const filteredComponents = useMemo(() => {
     let q = searchQuery.trim().toLowerCase();
     let starExact: number | null = null;
     let starMin: number | null = null;
+
+    if (sortMode.startsWith('stars:')) {
+      starExact = Number(sortMode.slice(6)) || null;
+    }
 
     if (q) {
       const plusMatch = q.match(/(?:>=?\s*([1-5])|([1-5])\s*\+)\s*(?:stars?|★)?/);
@@ -188,9 +255,14 @@ function VaultApp() {
     const list = components.filter((c) => {
       const rating = normalizeStarRating(c.starRating, c.isFavorite);
       if (viewScope === 'favorites' && rating === 0) return false;
+      if (viewScope.startsWith('stars:')) {
+        const minStars = Number(viewScope.slice(6)) || 1;
+        if (minStars === 5 ? rating !== 5 : rating < minStars) return false;
+      }
       if (
         viewScope !== 'all' &&
         viewScope !== 'favorites' &&
+        !viewScope.startsWith('stars:') &&
         c.collectionId !== viewScope
       ) {
         return false;
@@ -208,7 +280,7 @@ function VaultApp() {
           c.framework,
           ...c.libraries,
           ...c.tags,
-          rating > 0 ? `${rating} stars ${rating} starred` : '0 stars unrated',
+          rating > 0 ? `${rating} stars ${rating}★ starred` : '0 stars unrated',
           c.codeMarkup,
           c.codeScript,
         ]
@@ -230,21 +302,69 @@ function VaultApp() {
     });
   }, [components, viewScope, frameworkFilter, libraryFilter, tagFilter, searchQuery, sortMode]);
 
+  const pages = useMemo(() => paginateWithGpuCap(filteredComponents), [filteredComponents]);
+  const totalPages = Math.max(1, pages.length);
+  const safePage = Math.min(currentPage, totalPages);
+  const visibleComponents = pages[safePage - 1] || [];
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [viewScope, frameworkFilter, libraryFilter, tagFilter, searchQuery, sortMode]);
+
+  useEffect(() => {
+    const missing = visibleComponents.filter(
+      (c) => c.framework === 'react' && c.codeMarkup.trim().length === 0,
+    );
+    if (missing.length === 0) return;
+    let cancelled = false;
+    hydrateComponentBatch(missing).then((batchMap) => {
+      if (cancelled || batchMap.size === 0) return;
+      suppressServerPushRef.current = true;
+      setComponents((prev) => {
+        let changed = false;
+        const next = prev.map((c) => {
+          if (c.codeMarkup.trim().length > 0) return c;
+          const hit = batchMap.get(c.slug);
+          if (!hit) return c;
+          changed = true;
+          return {
+            ...c,
+            codeMarkup: hit.codeMarkup,
+            dependencies: hit.dependencies || c.dependencies,
+          };
+        });
+        return changed ? next : prev;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [visibleComponents]);
+
   const activeScopeTitle = useMemo(() => {
     if (activeComponent) return activeComponent.item.title;
     if (viewScope === 'all') return 'Components';
     if (viewScope === 'favorites') return 'Starred';
+    if (viewScope.startsWith('stars:')) {
+      const n = Number(viewScope.slice(6));
+      return n === 5 ? '5 Stars' : `${n}+ Stars`;
+    }
     return collectionMap.get(viewScope)?.name ?? 'Category';
   }, [activeComponent, viewScope, collectionMap]);
 
   const hasActiveFilters =
-    frameworkFilter !== 'all' || libraryFilter !== 'all' || tagFilter !== null || searchQuery.trim() !== '';
+    frameworkFilter !== 'all' ||
+    libraryFilter !== 'all' ||
+    tagFilter !== null ||
+    searchQuery.trim() !== '' ||
+    sortMode.startsWith('stars:');
 
   const clearFilters = () => {
     setFrameworkFilter('all');
     setLibraryFilter('all');
     setTagFilter(null);
     setSearchQuery('');
+    if (sortMode.startsWith('stars:')) setSortMode('recent');
   };
 
   const handleSaveComponent = async (updated: ComponentItem, isNew: boolean) => {
@@ -270,13 +390,37 @@ function VaultApp() {
   };
 
   const handleRateComponent = async (comp: ComponentItem, nextRating: number) => {
+    const rating = normalizeStarRating(nextRating);
+    const nextFav = rating > 0;
     setComponents((prev) =>
       prev.map((c) =>
         c.id === comp.id
-          ? { ...c, starRating: nextRating, isFavorite: nextRating > 0, updatedAtMs: Date.now() }
-          : c
+          ? { ...c, starRating: rating, isFavorite: nextFav, updatedAtMs: Date.now() }
+          : c,
       ),
     );
+  };
+
+  const handleOpenComponent = (item: ComponentItem) => {
+    setActiveComponent({ item, isNew: false });
+    if (item.codeMarkup.trim().length === 0 && item.framework === 'react') {
+      hydrateComponentSource(item).then((hydrated) => {
+        if (hydrated.codeMarkup.trim().length > 0) {
+          setComponents((prev) =>
+            prev.map((c) =>
+              c.id === hydrated.id
+                ? { ...c, codeMarkup: hydrated.codeMarkup, dependencies: hydrated.dependencies || c.dependencies }
+                : c,
+            ),
+          );
+          setActiveComponent((cur) =>
+            cur && cur.item.id === hydrated.id
+              ? { ...cur, item: { ...cur.item, codeMarkup: hydrated.codeMarkup, dependencies: hydrated.dependencies || cur.item.dependencies } }
+              : cur,
+          );
+        }
+      });
+    }
   };
 
   const handleDuplicate = (comp: ComponentItem) => {
@@ -762,6 +906,9 @@ function VaultApp() {
                     >
                       <option value="all" className="bg-[var(--bg-card)]">All components</option>
                       <option value="favorites" className="bg-[var(--bg-card)]">Starred</option>
+                      <option value="stars:5" className="bg-[var(--bg-card)]">5 Stars</option>
+                      <option value="stars:4" className="bg-[var(--bg-card)]">4+ Stars</option>
+                      <option value="stars:3" className="bg-[var(--bg-card)]">3+ Stars</option>
                       {collections.map((c) => (
                         <option key={c.id} value={c.id} className="bg-[var(--bg-card)]">
                           {c.name}
@@ -776,18 +923,33 @@ function VaultApp() {
                     <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] pointer-events-none shrink-0" />
                   </div>
 
-                  {/* Sort Select */}
-                  <div className="relative flex items-center h-10 sm:h-[38px] sm:min-w-[130px] rounded-[11px] bg-[var(--bg-body)] px-2.5 border border-black/5 dark:border-0">
+                  {/* Sort & Star Number Select */}
+                  <div className="relative flex items-center h-10 sm:h-[38px] sm:min-w-[140px] rounded-[11px] bg-[var(--bg-body)] px-2.5 border border-black/5 dark:border-0">
                     <ListFilter className="w-[15px] h-[15px] text-[var(--text-muted)] shrink-0 mr-1.5 pointer-events-none" />
                     <select
-                      aria-label="Sort components"
+                      aria-label="Sort or filter by stars"
                       value={sortMode}
                       onChange={(e) => setSortMode(e.target.value as SortMode)}
                       className="w-full appearance-none bg-transparent pr-4 text-[12.5px] font-medium tracking-[-0.01em] text-[var(--text-primary)] focus:outline-none cursor-pointer truncate"
                     >
                       <option value="recent" className="bg-[var(--bg-card)]">Newest</option>
                       <option value="alpha" className="bg-[var(--bg-card)]">Name (A–Z)</option>
-                      <option value="favorites" className="bg-[var(--bg-card)]">Starred First</option>
+                      <option value="favorites" className="bg-[var(--bg-card)]">Highest Rated</option>
+                      <option value="stars:5" className="bg-[var(--bg-card)]">
+                        5 ★{starCounts[5] > 0 ? ` (${starCounts[5]})` : ''}
+                      </option>
+                      <option value="stars:4" className="bg-[var(--bg-card)]">
+                        4 ★{starCounts[4] > 0 ? ` (${starCounts[4]})` : ''}
+                      </option>
+                      <option value="stars:3" className="bg-[var(--bg-card)]">
+                        3 ★{starCounts[3] > 0 ? ` (${starCounts[3]})` : ''}
+                      </option>
+                      <option value="stars:2" className="bg-[var(--bg-card)]">
+                        2 ★{starCounts[2] > 0 ? ` (${starCounts[2]})` : ''}
+                      </option>
+                      <option value="stars:1" className="bg-[var(--bg-card)]">
+                        1 ★{starCounts[1] > 0 ? ` (${starCounts[1]})` : ''}
+                      </option>
                     </select>
                     <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] pointer-events-none shrink-0" />
                   </div>
@@ -809,15 +971,6 @@ function VaultApp() {
               )}
 
               {filteredComponents.length === 0 ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                  {[1, 2, 3, 4, 5, 6].map((n) => (
-                    <div
-                      key={n}
-                      className="h-72 rounded-[14px] border border-[var(--inset-border)] bg-[var(--bg-card)] animate-pulse"
-                    />
-                  ))}
-                </div>
-              ) : filteredComponents.length === 0 ? (
                 <div className="rounded-[14px] border border-[var(--inset-border)] bg-[var(--bg-card)] py-16 px-6 text-center max-w-lg mx-auto">
                   <h3 className="text-base font-semibold text-[var(--text-primary)]">
                     {components.length === 0 ? 'Your gallery is empty' : 'No matching components'}
@@ -832,12 +985,11 @@ function VaultApp() {
                       <>
                         <button
                           type="button"
-                          disabled={seedingCloud}
                           onClick={handleSeedStarters}
-                          className="inline-flex items-center gap-2 px-4 py-2 rounded-[10px] bg-[var(--text-primary)] text-[var(--bg-body)] text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-[10px] bg-[var(--text-primary)] text-[var(--bg-body)] text-sm font-medium hover:opacity-90 transition-opacity"
                         >
                           <Sparkles className="w-4 h-4" />
-                          <span>{seedingCloud ? 'Importing...' : 'Import Starter Pack'}</span>
+                          <span>Import Starter Pack</span>
                         </button>
                         <button
                           type="button"
@@ -859,8 +1011,9 @@ function VaultApp() {
                   </div>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                    {filteredComponents.map((comp) => (
+                <>
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {visibleComponents.map((comp) => (
                       <ComponentCard
                         key={comp.id}
                         component={comp}
@@ -868,22 +1021,47 @@ function VaultApp() {
                         collectionName={
                           comp.collectionId ? collectionMap.get(comp.collectionId)?.name : undefined
                         }
-                        onSelect={async (item) => {
-                          if (!item.codeMarkup.trim().length && item.framework === 'react') {
-                            const hydrated = await hydrateComponentSource(item);
-                            setComponents((prev) =>
-                              prev.map((c) => (c.id === hydrated.id ? hydrated : c)),
-                            );
-                            setActiveComponent({ item: hydrated, isNew: false });
-                          } else {
-                            setActiveComponent({ item, isNew: false });
-                          }
-                        }}
+                        onSelect={handleOpenComponent}
                         onRate={handleRateComponent}
                         onTagClick={(tag) => setTagFilter((prev) => (prev === tag ? null : tag))}
                       />
                     ))}
-                </div>
+                  </div>
+
+                  {totalPages > 1 && (
+                    <div className="pt-4 flex items-center justify-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={safePage <= 1}
+                        onClick={() => {
+                          setCurrentPage((p) => Math.max(1, p - 1));
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        aria-label="Previous page"
+                        className="w-9 h-9 rounded-[11px] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] disabled:opacity-35 disabled:pointer-events-none flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors border border-black/10 dark:border-0"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+
+                      <span className="px-3 text-xs font-mono tabular-nums text-[var(--text-muted)] select-none">
+                        {safePage} / {totalPages}
+                      </span>
+
+                      <button
+                        type="button"
+                        disabled={safePage >= totalPages}
+                        onClick={() => {
+                          setCurrentPage((p) => Math.min(totalPages, p + 1));
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        aria-label="Next page"
+                        className="w-9 h-9 rounded-[11px] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] disabled:opacity-35 disabled:pointer-events-none flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors border border-black/10 dark:border-0"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -896,7 +1074,9 @@ function VaultApp() {
           darkMode={darkMode}
           collections={collections}
           defaultCollectionId={
-            viewScope !== 'all' && viewScope !== 'favorites' ? viewScope : undefined
+            viewScope !== 'all' && viewScope !== 'favorites' && !viewScope.startsWith('stars:')
+              ? viewScope
+              : undefined
           }
           onAddComponent={handleImportAdd}
           onClose={() => setImportModalOpen(false)}

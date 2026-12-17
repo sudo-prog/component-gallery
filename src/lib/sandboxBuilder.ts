@@ -47,8 +47,11 @@ function getBackdropStyles(backdrop: PreviewBackdrop): {
   };
 }
 
+let cachedParentStylesHtml: string | null = null;
+
 function getParentStylesheetsHtml(): string {
   if (typeof document === 'undefined') return '';
+  if (cachedParentStylesHtml) return cachedParentStylesHtml;
   const tags: string[] = [];
   document.querySelectorAll('style, link[rel="stylesheet"]').forEach((el) => {
     if (el.tagName === 'STYLE') {
@@ -61,7 +64,9 @@ function getParentStylesheetsHtml(): string {
       }
     }
   });
-  return tags.join('\n');
+  const html = tags.join('\n');
+  if (tags.length > 0) cachedParentStylesHtml = html;
+  return html;
 }
 
 function extractSpringDampingMap(codeCss: string): Record<string, string> {
@@ -290,7 +295,10 @@ function buildPropsBridgeScript(
         window.dispatchEvent(new CustomEvent('gallery:props', { detail: window.__GALLERY_PROPS__ }));
       } else if (e.data.type === 'GALLERY_THEME_UPDATE') {
         applyTheme(e.data.theme);
+        window.dispatchEvent(new CustomEvent('gallery:theme', { detail: e.data.theme }));
         window.postMessage({ type: 'motion:theme', theme: e.data.theme }, '*');
+      } else if (e.data.type === 'GALLERY_COMPACT_UPDATE') {
+        document.documentElement.dataset.compact = e.data.compact ? 'true' : 'false';
       }
     });
   })();
@@ -301,6 +309,24 @@ function buildPropsBridgeScript(
 const REQUIRE_BRIDGE_SCRIPT = `
 <script>
   (function () {
+    // Share parent realm TypedArrays so cross-realm Three.js instanceof checks succeed
+    try {
+      var p = window.parent;
+      if (p && p !== window) {
+        var typedNames = [
+          'Float32Array', 'Float64Array', 'Int8Array', 'Uint8Array',
+          'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array',
+          'Uint32Array', 'Float16Array', 'DataView'
+        ];
+        for (var i = 0; i < typedNames.length; i++) {
+          var tn = typedNames[i];
+          if (typeof p[tn] === 'function') {
+            window[tn] = p[tn];
+          }
+        }
+      }
+    } catch (_) {}
+
     function sendErr(msg) {
       try {
         window.parent.postMessage({ type: 'GALLERY_SANDBOX_ERROR', message: String(msg) }, '*');
@@ -319,7 +345,7 @@ const REQUIRE_BRIDGE_SCRIPT = `
       if (rt && Object.prototype.hasOwnProperty.call(rt, id)) {
         return rt[id];
       }
-      throw new Error('Package "' + id + '" is not available in the local preview runtime. Available: react, lucide-react, gsap, three.');
+      throw new Error('Package "' + id + '" is not available in the local preview runtime.');
     };
 
     var rt = window.parent && window.parent.__GALLERY_RUNTIME__;
@@ -327,6 +353,33 @@ const REQUIRE_BRIDGE_SCRIPT = `
       if (rt.gsap && rt.gsap.default) window.gsap = rt.gsap.default;
       if (rt.three && rt.three.default) window.THREE = rt.three.default;
     }
+
+    // Forward crisp tap events to parent gallery card (for tap-to-expand & double-tap-to-open)
+    var tapStart = null;
+    window.addEventListener('pointerdown', function (e) {
+      if (e.button && e.button !== 0) return;
+      tapStart = { x: e.clientX, y: e.clientY, t: Date.now(), target: e.target };
+    }, true);
+    window.addEventListener('pointerup', function (e) {
+      if (!tapStart) return;
+      var dx = Math.abs(e.clientX - tapStart.x);
+      var dy = Math.abs(e.clientY - tapStart.y);
+      var dt = Date.now() - tapStart.t;
+      var el = tapStart.target;
+      tapStart = null;
+      if (dx <= 8 && dy <= 8 && dt <= 360) {
+        var interactive = Boolean(
+          el && el.closest && el.closest('button, a, input, select, textarea, [role="button"], [role="slider"], [role="switch"]')
+        );
+        try {
+          window.parent.postMessage({
+            type: 'GALLERY_IFRAME_TAP',
+            id: window.__GALLERY_COMPONENT_ID__ || '',
+            interactive: interactive
+          }, '*');
+        } catch (_) {}
+      }
+    }, true);
   })();
 </script>
 `;
@@ -352,8 +405,8 @@ function compileToCommonJs(source: string, isJsx: boolean): { code: string; erro
 export function buildSandboxHtml(
   component: Pick<
     ComponentItem,
-    'framework' | 'libraries' | 'codeMarkup' | 'codeCss' | 'codeScript' | 'customProps' | 'demoHints' | 'title' | 'slug'
-  >,
+    'framework' | 'libraries' | 'codeMarkup' | 'codeCss' | 'codeScript' | 'customProps' | 'demoHints' | 'collectionId'
+  > & { id?: string; title?: string; slug?: string; isStarter?: boolean },
   backdrop: PreviewBackdrop,
   initialPropsOverride?: Record<string, unknown>,
   compact = false,
@@ -361,7 +414,6 @@ export function buildSandboxHtml(
   ensureSandboxRuntime();
   const { htmlClass, themeAttr, bodyCss } = getBackdropStyles(backdrop);
   const initialProps = initialPropsOverride ?? buildPropsRecord(component.customProps);
-  const demoHints = component.demoHints || [];
   const useTailwind = component.libraries.includes('tailwind');
   const parentStyles = getParentStylesheetsHtml();
 
@@ -379,21 +431,35 @@ export function buildSandboxHtml(
           script: component.codeScript || '',
         };
 
-  const tailwindPlayScript = useTailwind
-    ? `<script>window.tailwind = window.tailwind || {}; window.tailwind.config = { darkMode: 'class' };</script>
-       <script async src="https://cdn.tailwindcss.com" onerror="/* offline fallback uses bundled parent styles */"></script>`
-    : '';
+  // Built-in catalog components are pre-compiled into parent Tailwind v4 CSS synchronously;
+  // only fall back to CDN Tailwind for custom user-pasted Tailwind snippets.
+  const tailwindPlayScript =
+    useTailwind && component.isStarter === false
+      ? `<script>window.tailwind = window.tailwind || {}; window.tailwind.config = { darkMode: 'class' };</script>
+         <script async src="https://cdn.tailwindcss.com" onerror="/* offline fallback uses bundled parent styles */"></script>`
+      : '';
 
-  const compactScaleCss = compact
-    ? `
-      body { overflow: hidden; }
-      #root { transform: scale(0.82); transform-origin: center center; }
-    `
-    : '';
+  const isFullBleedCanvas =
+    component.framework === 'webgl' ||
+    component.framework === 'threejs' ||
+    component.collectionId === 'col-threejs-webgl' ||
+    /\bw-full\s+h-full\b|\bh-full\s+w-full\b/.test(component.codeMarkup || '');
+
+  const compactScaleCss = isFullBleedCanvas
+    ? `body { overflow: hidden; padding: 0 !important; }`
+    : `
+      html[data-compact="true"] body { overflow: hidden; }
+      #root { transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1); transform-origin: center center; }
+      html[data-compact="true"] #root { transform: scale(0.84); }
+    `;
 
   const baseHead = `
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      window.__GALLERY_COMPONENT_ID__ = ${JSON.stringify(component.id || '')};
+      document.documentElement.dataset.compact = ${compact ? "'true'" : "'false'"};
+    </script>
     ${tailwindPlayScript}
     ${parentStyles}
     ${REQUIRE_BRIDGE_SCRIPT}
@@ -403,7 +469,8 @@ export function buildSandboxHtml(
       html, body {
         margin: 0;
         padding: 0;
-        min-height: 100vh;
+        height: 100%;
+        min-height: 100%;
         width: 100%;
         max-width: 100%;
         overflow-x: hidden;
@@ -422,29 +489,26 @@ export function buildSandboxHtml(
 
     const { code: compiledJs, error: compileError } = compileToCommonJs(combinedSource, true);
 
-    // These are BUILD-TIME checks on the component source. They must be
-    // computed here and serialised into the iframe JS - referencing
-    // combinedSource inside the generated template would evaluate it in the
-    // browser, where it does not exist ("combinedSource is not defined").
-    const usesLightModeProp = /\blightMode\b/.test(combinedSource);
-    const usesThemeProp = /\btheme\b\s*[=?:]/.test(combinedSource);
-
     if (compileError) {
       return `<!doctype html>
 <html lang="en" class="${htmlClass}" data-theme="${themeAttr}">
   <head>${baseHead}</head>
-  <body class="min-h-screen flex items-center justify-center ${compact ? 'p-2' : 'p-6'}">
+  <body class="h-full min-h-screen flex items-center justify-center ${compact ? 'p-2' : 'p-6'}">
     <pre style="color:#f87171;font-family:monospace;font-size:12px;white-space:pre-wrap;padding:16px;">${compileError.replace(/</g, '&lt;')}</pre>
     <script>window.__sendSandboxError(${JSON.stringify(compileError)});</script>
   </body>
 </html>`;
     }
 
+    const demoHints = component.demoHints || [];
+    const usesLightModeProp = /\blightMode\b/.test(combinedSource);
+    const usesThemeProp = /\btheme\b\s*[=?:]/.test(combinedSource);
+
     return `<!doctype html>
 <html lang="en" class="${htmlClass}" data-theme="${themeAttr}">
   <head>${baseHead}</head>
-  <body class="min-h-screen flex items-center justify-center ${compact ? 'p-2' : 'p-5'}">
-    <div id="root" class="w-full flex items-center justify-center"></div>
+  <body class="h-full min-h-screen flex items-center justify-center ${isFullBleedCanvas ? 'p-0' : compact ? 'p-2' : 'p-5'}">
+    <div id="root" class="w-full h-full min-h-full flex items-center justify-center relative"></div>
     <script>
       (function () {
         try {
@@ -470,19 +534,6 @@ export function buildSandboxHtml(
             throw new Error('Export a default React component (export default function ...) to preview.');
           }
 
-          var DEMO_HINTS = ${JSON.stringify(demoHints)};
-          var COMP_TITLE = ${JSON.stringify(component.title || 'React Bits')};
-          var COMP_SLUG = ${JSON.stringify(component.slug || '')};
-          var USES_LIGHT_MODE = ${JSON.stringify(usesLightModeProp)};
-          var USES_THEME_PROP = ${JSON.stringify(usesThemeProp)};
-          var liveTheme = 'dark';
-          var DEMO_SVGS = [
-            makeSvgPoster('Aurora Flow', '#4f46e5', '#0ea5e9'),
-            makeSvgPoster('Velvet Depth', '#9333ea', '#ec4899'),
-            makeSvgPoster('Signal Grid', '#0f766e', '#22d3ee'),
-            makeSvgPoster('Solar Flare', '#ea580c', '#facc15'),
-          ];
-
           function makeSvgPoster(title, bg1, bg2) {
             var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 420">' +
               '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
@@ -494,6 +545,38 @@ export function buildSandboxHtml(
               '<text x="48" y="362" fill="rgba(255,255,255,0.88)" font-family="system-ui,sans-serif" font-size="28" font-weight="600">' + title + '</text>' +
               '</svg>';
             return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+          }
+
+          var DEMO_SVGS = [
+            makeSvgPoster('Aurora Flow', '#4f46e5', '#0ea5e9'),
+            makeSvgPoster('Velvet Depth', '#9333ea', '#ec4899'),
+            makeSvgPoster('Signal Grid', '#0f766e', '#22d3ee'),
+            makeSvgPoster('Solar Flare', '#ea580c', '#facc15'),
+          ];
+
+          var DEMO_HINTS = ${JSON.stringify(demoHints)};
+          var COMP_TITLE = ${JSON.stringify(component.title || 'React Bits')};
+          var COMP_SLUG = ${JSON.stringify(component.slug || '')};
+          var USES_LIGHT_MODE = ${JSON.stringify(usesLightModeProp)};
+          var USES_THEME_PROP = ${JSON.stringify(usesThemeProp)};
+
+          function buildWrapperNode() {
+            if (COMP_SLUG === 'clickspark' || COMP_SLUG === 'magnet' || COMP_SLUG === 'starborder' || COMP_SLUG === 'electricborder') {
+              return React.createElement('button', {
+                type: 'button',
+                className: 'px-5 py-2.5 rounded-xl border border-current/15 bg-current/[0.06] text-xs font-medium tracking-tight select-none cursor-pointer'
+              }, COMP_SLUG === 'clickspark' ? 'Click anywhere' : COMP_SLUG === 'magnet' ? 'Hover nearby' : COMP_TITLE);
+            }
+            return React.createElement('div', {
+              className: 'w-56 p-4 rounded-xl border border-current/12 bg-current/[0.04] flex flex-col gap-2 select-none'
+            },
+              React.createElement('div', { className: 'flex items-center justify-between' },
+                React.createElement('span', { className: 'text-xs font-semibold tracking-tight' }, COMP_TITLE),
+                React.createElement('span', { className: 'w-2 h-2 rounded-full bg-indigo-400' })
+              ),
+              React.createElement('div', { className: 'h-1.5 w-3/4 rounded-full bg-current/15' }),
+              React.createElement('div', { className: 'h-1.5 w-1/2 rounded-full bg-current/10' })
+            );
           }
 
           function buildDemoExtras(props, currentTheme) {
@@ -597,8 +680,68 @@ export function buildSandboxHtml(
                 ? 'Smooth motion and crisp typography in every frame.'
                 : (COMP_TITLE || 'React Bits');
             }
+            if (DEMO_HINTS.indexOf('stepperChildren') !== -1 && !props.children && exports.Step) {
+              var StepComp = exports.Step;
+              out.children = [
+                React.createElement(StepComp, { key: 's1' }, React.createElement('p', { className: 'text-xs opacity-80' }, 'Configure workspace defaults.')),
+                React.createElement(StepComp, { key: 's2' }, React.createElement('p', { className: 'text-xs opacity-80' }, 'Connect runtime libraries.')),
+                React.createElement(StepComp, { key: 's3' }, React.createElement('p', { className: 'text-xs opacity-80' }, 'Export ready to ship.')),
+              ];
+            }
+            if (DEMO_HINTS.indexOf('scrollStackChildren') !== -1 && !props.children && exports.ScrollStackItem) {
+              var StackItemComp = exports.ScrollStackItem;
+              out.children = [
+                React.createElement(StackItemComp, { key: 'k1', itemClassName: 'bg-indigo-600/90 text-white p-5 rounded-2xl' }, 'Layer 01 · Motion'),
+                React.createElement(StackItemComp, { key: 'k2', itemClassName: 'bg-violet-600/90 text-white p-5 rounded-2xl' }, 'Layer 02 · Depth'),
+                React.createElement(StackItemComp, { key: 'k3', itemClassName: 'bg-sky-600/90 text-white p-5 rounded-2xl' }, 'Layer 03 · Polish'),
+              ];
+            }
+            if (DEMO_HINTS.indexOf('tooltipTrigger') !== -1 && !props.children) {
+              if (!props.content) out.content = 'Quick action';
+              if (!props.shortcut) out.shortcut = '⌘K';
+              out.children = React.createElement('button', {
+                type: 'button',
+                className: 'px-3.5 py-2 rounded-lg border border-current/15 bg-current/[0.06] text-xs font-medium'
+              }, 'Command Menu');
+            }
+            if (DEMO_HINTS.indexOf('swipeRowContent') !== -1 && !props.children) {
+              out.children = React.createElement('div', {
+                className: 'flex items-center justify-between w-full px-4 text-xs font-medium'
+              },
+                React.createElement('span', null, 'Swipe row left to reveal action'),
+                React.createElement('span', { className: 'opacity-50 font-mono' }, '←')
+              );
+            }
+            if (DEMO_HINTS.indexOf('wrapperContent') !== -1 && !props.children) {
+              out.children = buildWrapperNode();
+            }
             return out;
           }
+
+          function SandboxErrorBoundary(props) {
+            React.Component.call(this, props);
+            this.state = { error: null };
+          }
+          SandboxErrorBoundary.prototype = Object.create(React.Component.prototype);
+          SandboxErrorBoundary.prototype.constructor = SandboxErrorBoundary;
+          SandboxErrorBoundary.getDerivedStateFromError = function (err) {
+            return { error: err };
+          };
+          SandboxErrorBoundary.prototype.componentDidCatch = function (err) {
+            var msg = (err && err.message) ? err.message : String(err);
+            window.__sendSandboxError(msg);
+          };
+          SandboxErrorBoundary.prototype.render = function () {
+            if (this.state && this.state.error) {
+              var msg = (this.state.error && this.state.error.message) ? this.state.error.message : String(this.state.error);
+              return React.createElement(
+                'pre',
+                { style: { color: '#f87171', fontFamily: 'monospace', fontSize: '12px', whiteSpace: 'pre-wrap', padding: '16px' } },
+                msg
+              );
+            }
+            return this.props.children;
+          };
 
           function LiveHost() {
             var state = React.useState(function () { return window.__GALLERY_PROPS__ || {}; });
@@ -624,11 +767,26 @@ export function buildSandboxHtml(
             }, []);
 
             var merged = Object.assign({}, buildDemoExtras(liveProps, liveTheme), liveProps);
+            if (DEMO_HINTS.indexOf('gradualBlurSample') !== -1) {
+              return React.createElement(
+                'div',
+                { className: 'relative w-full h-full min-h-[180px] overflow-hidden p-4 flex flex-col justify-between select-none' },
+                React.createElement(
+                  'div',
+                  { className: 'space-y-2.5' },
+                  React.createElement('div', { className: 'h-9 rounded-xl bg-gradient-to-r from-indigo-500/80 to-violet-500/80 px-3 flex items-center text-xs font-semibold text-white' }, 'Progressive Edge Blur'),
+                  React.createElement('div', { className: 'h-9 rounded-xl border border-current/15 bg-current/[0.06] px-3 flex items-center text-xs opacity-85' }, 'Layered backdrop filter sweep'),
+                  React.createElement('div', { className: 'h-9 rounded-xl bg-gradient-to-r from-cyan-500/70 to-blue-500/70 px-3 flex items-center text-xs font-semibold text-white' }, 'Smooth alpha attenuation'),
+                  React.createElement('div', { className: 'h-9 rounded-xl border border-current/15 bg-current/[0.06] px-3 flex items-center text-xs opacity-75' }, 'Bottom edge transition')
+                ),
+                React.createElement(Comp, merged)
+              );
+            }
             return React.createElement(Comp, merged);
           }
 
           var root = ReactDOMClient.createRoot(document.getElementById('root'));
-          root.render(React.createElement(LiveHost));
+          root.render(React.createElement(SandboxErrorBoundary, null, React.createElement(LiveHost)));
         } catch (err) {
           var msg = (err && err.message) ? err.message : String(err);
           window.__sendSandboxError(msg);

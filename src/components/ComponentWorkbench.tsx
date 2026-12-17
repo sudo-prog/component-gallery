@@ -13,7 +13,7 @@ import {
   Plus,
   RotateCcw,
   Save,
-  Heart,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
@@ -31,6 +31,7 @@ import {
 } from '../types/component';
 import { buildSingleFileCode, parseDependencies } from '../lib/exportUtils';
 import { BLUEPRINT_LIMITS } from '../lib/limits';
+import { hydrateComponentSource, normalizeStarRating } from '../lib/vaultService';
 import { SandboxPreview } from './SandboxPreview';
 
 interface ComponentWorkbenchProps {
@@ -245,6 +246,25 @@ export const ComponentWorkbench: React.FC<ComponentWorkbenchProps> = ({
     });
     setConfirmDelete(false);
     setMenuOpen(false);
+    if (component.codeMarkup.trim().length === 0 && component.framework === 'react') {
+      let cancelled = false;
+      hydrateComponentSource(component).then((hydrated) => {
+        if (!cancelled && hydrated.codeMarkup.trim().length > 0) {
+          setDraft((prev) =>
+            prev.id === hydrated.id
+              ? {
+                  ...prev,
+                  codeMarkup: hydrated.codeMarkup,
+                  dependencies: hydrated.dependencies || prev.dependencies,
+                }
+              : prev,
+          );
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
   }, [component]);
 
   useEffect(() => {
@@ -282,6 +302,8 @@ export const ComponentWorkbench: React.FC<ComponentWorkbenchProps> = ({
     draft.sourceUrl !== component.sourceUrl ||
     draft.previewBg !== component.previewBg ||
     draft.isFavorite !== component.isFavorite ||
+    normalizeStarRating(draft.starRating, draft.isFavorite) !==
+      normalizeStarRating(component.starRating, component.isFavorite) ||
     JSON.stringify(draft.libraries) !== JSON.stringify(component.libraries) ||
     JSON.stringify(draft.tags) !== JSON.stringify(component.tags) ||
     JSON.stringify(draft.customProps || []) !== JSON.stringify(component.customProps || []);
@@ -599,17 +621,29 @@ export const ComponentWorkbench: React.FC<ComponentWorkbenchProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setDraft((prev) => ({ ...prev, isFavorite: !prev.isFavorite }));
+                  const curRating = normalizeStarRating(draft.starRating, draft.isFavorite);
+                  const nextRating = curRating > 0 ? 0 : 5;
+                  setDraft((prev) => ({
+                    ...prev,
+                    starRating: nextRating,
+                    isFavorite: nextRating > 0,
+                  }));
                   setMenuOpen(false);
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[8px] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
               >
-                <Heart
+                <Star
                   className={`w-3.5 h-3.5 ${
-                    draft.isFavorite ? 'fill-[var(--text-primary)] text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+                    normalizeStarRating(draft.starRating, draft.isFavorite) > 0
+                      ? 'fill-[var(--text-primary)] text-[var(--text-primary)]'
+                      : 'text-[var(--text-muted)]'
                   }`}
                 />
-                <span>{draft.isFavorite ? 'Unfavorite' : 'Favorite'}</span>
+                <span>
+                  {normalizeStarRating(draft.starRating, draft.isFavorite) > 0
+                    ? `Clear Stars (${normalizeStarRating(draft.starRating, draft.isFavorite)}★)`
+                    : 'Rate 5 Stars'}
+                </span>
               </button>
 
               {!isNew && (
