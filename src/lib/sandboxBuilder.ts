@@ -422,6 +422,13 @@ export function buildSandboxHtml(
 
     const { code: compiledJs, error: compileError } = compileToCommonJs(combinedSource, true);
 
+    // These are BUILD-TIME checks on the component source. They must be
+    // computed here and serialised into the iframe JS - referencing
+    // combinedSource inside the generated template would evaluate it in the
+    // browser, where it does not exist ("combinedSource is not defined").
+    const usesLightModeProp = /\blightMode\b/.test(combinedSource);
+    const usesThemeProp = /\btheme\b\s*[=?:]/.test(combinedSource);
+
     if (compileError) {
       return `<!doctype html>
 <html lang="en" class="${htmlClass}" data-theme="${themeAttr}">
@@ -466,8 +473,8 @@ export function buildSandboxHtml(
           var DEMO_HINTS = ${JSON.stringify(demoHints)};
           var COMP_TITLE = ${JSON.stringify(component.title || 'React Bits')};
           var COMP_SLUG = ${JSON.stringify(component.slug || '')};
-          var USES_LIGHT_MODE = /\blightMode\b/.test(combinedSource);
-          var USES_THEME_PROP = /\btheme\b\s*[=?:]/.test(combinedSource);
+          var USES_LIGHT_MODE = ${JSON.stringify(usesLightModeProp)};
+          var USES_THEME_PROP = ${JSON.stringify(usesThemeProp)};
           var liveTheme = 'dark';
           var DEMO_SVGS = [
             makeSvgPoster('Aurora Flow', '#4f46e5', '#0ea5e9'),
