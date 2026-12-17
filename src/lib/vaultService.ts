@@ -90,7 +90,9 @@ export async function hydrateComponentSource(component: ComponentItem): Promise<
   if (!pending) {
     pending = (async () => {
       try {
-        const res = await fetch(`/api/reactbits/source/${encodeURIComponent(component.slug)}`);
+        const res = await fetch(
+          `/api/reactbits/source?slug=${encodeURIComponent(component.slug)}`,
+        );
         if (res.ok) {
           const data = (await res.json()) as { codeMarkup?: string; dependencies?: string };
           if (data.codeMarkup) {
